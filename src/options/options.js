@@ -1,4 +1,5 @@
 import { send, h, clear, ago, usd, toast } from '../shared.js';
+import { originForBase } from '../lib/providers.js';
 
 const $ = (id) => document.getElementById(id);
 let settings = null;
@@ -73,18 +74,28 @@ async function saveProvider() {
   settings = await send('settings:save', { patch: { provider: settings.provider, providers: settings.providers } });
 }
 
+function requestHostPermission(origin) {
+  try {
+    return browser.permissions.request({ origins: [origin] }).then(
+      (ok) => ({ ok }),
+      (error) => ({ error })
+    );
+  } catch (error) {
+    return Promise.resolve({ error });
+  }
+}
+
 $('grant').addEventListener('click', async () => {
-  await saveProvider();
   const id = settings.provider;
   const def = PROVIDERS[id];
   const base = settings.providers[id]?.baseUrl || def.base;
-  let origin = def.origin;
-  try { const u = new URL(base); origin = `${u.protocol}//${u.hostname}/*`; } catch { /* keep default */ }
+  const origin = originForBase(base) || def.origin;
   if (!origin) return;
-  try {
-    const ok = await browser.permissions.request({ origins: [origin] });
-    setStatus('test-status', ok ? `Access granted for ${origin}` : `Access to ${origin} was not granted`, ok);
-  } catch (e) { setStatus('test-status', e.message, false); }
+  const permissionRequest = requestHostPermission(origin);
+  await saveProvider();
+  const result = await permissionRequest;
+  if ('error' in result) setStatus('test-status', result.error.message, false);
+  else setStatus('test-status', result.ok ? `Access granted for ${origin}` : `Access to ${origin} was not granted`, result.ok);
 });
 
 $('fetch-models').addEventListener('click', async () => {
@@ -102,14 +113,12 @@ $('fetch-models').addEventListener('click', async () => {
 });
 
 $('test').addEventListener('click', async () => {
+  const def = PROVIDERS[settings.provider];
+  const base = settings.providers[settings.provider]?.baseUrl || def.base;
+  const origin = originForBase(base);
+  const permissionRequest = origin ? requestHostPermission(origin) : null;
   await saveProvider();
-  try {
-    const def = PROVIDERS[settings.provider];
-    const base = settings.providers[settings.provider]?.baseUrl || def.base;
-    const u = new URL(base);
-    const origin = `${u.protocol}//${u.hostname}/*`;
-    if (!(await browser.permissions.contains({ origins: [origin] }))) await browser.permissions.request({ origins: [origin] });
-  } catch { /* the test below reports what is missing */ }
+  if (permissionRequest) await permissionRequest;
   setStatus('test-status', 'Testing…');
   try {
     const r = await send('provider:test', { settings });
